@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+<link rel="icon" href="data:," />
+<title>아덴 크로니클 v3 — 다크 고딕</title>
+<style>
+html,body{margin:0;height:100%;background:#070605;color:#e8d5a3;font-family:"Nanum Myeongjo","Batang",serif;overflow:hidden}
+#boot{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:radial-gradient(ellipse at center,#1c1410 0%,#070605 70%)}
+.t{font-size:clamp(28px,6vw,56px);letter-spacing:.12em;color:#f1d38a;text-shadow:0 0 18px rgba(200,140,40,.45),0 2px 0 #000}
+.s{font-size:clamp(13px,2.4vw,18px);color:#b9a27a}
+.bar{width:min(420px,70vw);height:12px;border:1px solid #8a6a2f;border-radius:6px;background:#120d09;overflow:hidden;box-shadow:inset 0 0 6px #000}
+#fill{height:100%;width:0;background:linear-gradient(90deg,#7a1d12,#d8452a,#f0a23a);transition:width .15s}
+#pct{font-size:14px;color:#d8c39a}
+#err{color:#ff8a70;font-size:14px;max-width:80vw;text-align:center}
+button{display:none;padding:8px 18px;background:#2a1d10;color:#f1d38a;border:1px solid #8a6a2f;border-radius:6px;font-size:15px}
+</style>
+</head>
+<body>
+<div id="boot">
+  <div class="t">아덴 크로니클</div>
+  <div class="s" id="msg">게임 데이터를 내려받는 중… (처음 한 번만, 약 75MB)</div>
+  <div class="bar"><div id="fill"></div></div>
+  <div id="pct">0%</div>
+  <div id="err"></div>
+  <button id="retry" onclick="location.reload()">다시 시도</button>
+</div>
+<script src="./fflate.js"></script>
+<script>
+(function(){
+  var CACHE_PREFIX = 'aden-game-';
+  var fill = document.getElementById('fill'), pct = document.getElementById('pct'), msg = document.getElementById('msg');
+  function progress(p, text){ p = Math.max(0, Math.min(1, p)); fill.style.width = (p*100).toFixed(1)+'%'; pct.textContent = Math.floor(p*100)+'%'; if(text) msg.textContent = text; }
+  function fail(e){ document.getElementById('err').textContent = '불러오기 실패: ' + (e && e.message || e); document.getElementById('retry').style.display = 'inline-block'; console.error(e); }
+  var MIME = { html:'text/html; charset=utf-8', js:'text/javascript; charset=utf-8', css:'text/css; charset=utf-8', json:'application/json', png:'image/png', webp:'image/webp', ogg:'audio/ogg', ttf:'font/ttf', txt:'text/plain; charset=utf-8' };
+  function mime(p){ var ext = p.split('.').pop().toLowerCase(); return MIME[ext] || 'application/octet-stream'; }
+  async function fetchText(url){
+    for (var a=0; a<4; a++){
+      try { var r = await fetch(url, {cache:'no-cache'}); if (r.ok) return await r.text(); } catch(e){}
+      await new Promise(function(res){ setTimeout(res, 800*(a+1)); });
+    }
+    throw new Error('download failed ' + url);
+  }
+  async function main(){
+    if (!('serviceWorker' in navigator) || !('caches' in window)) throw new Error('이 브라우저는 지원되지 않습니다. 최신 Safari/Chrome을 사용해 주세요.');
+    var meta = JSON.parse(await fetchText('./pack/meta.json'));
+    var cacheName = CACHE_PREFIX + meta.version;
+    var base = new URL('./', location.href).href;
+    var cache = await caches.open(cacheName);
+    var marker = await cache.match(base + '__aden_ready__');
+    var mk = marker ? await marker.text() : '';
+    if (mk !== meta.version) {
+      var parts = new Array(meta.parts), done = 0, next = 0;
+      async function worker(){
+        while (next < meta.parts){
+          var i = next++;
+          parts[i] = await fetchText('./pack/part-' + String(i).padStart(3,'0') + '.txt');
+          done++; progress(0.75 * done / meta.parts);
+        }
+      }
+      var ws = []; for (var k=0; k<6; k++) ws.push(worker());
+      await Promise.all(ws);
+      var b64 = parts.join(''); parts = null;
+      if (b64.length !== meta.b64len) throw new Error('데이터 크기 불일치');
+      progress(0.78, '압축 해제 중…');
+      var bin = new Uint8Array(meta.zipBytes);
+      var CH = 4 * 1024 * 256; // multiple of 4 base64 chars
+      var off = 0;
+      for (var s=0; s<b64.length; s+=CH){
+        var piece = atob(b64.slice(s, s+CH));
+        for (var j=0; j<piece.length; j++) bin[off++] = piece.charCodeAt(j);
+        if ((s/CH) % 8 === 0) { progress(0.78 + 0.06*s/b64.length); await new Promise(function(r){setTimeout(r,0);}); }
+      }
+      b64 = null;
+      var files = fflate.unzipSync(bin); bin = null;
+      progress(0.86, '설치 중…');
+      var names = Object.keys(files).filter(function(n){ return !n.endsWith('/'); });
+      var idx = 0;
+      for (var n=0; n<names.length; n++){
+        var name = names[n];
+        var body = files[name];
+        await cache.put(base + name, new Response(body, { headers: { 'Content-Type': mime(name), 'Content-Length': String(body.byteLength), 'Cache-Control': 'no-cache' } }));
+        files[name] = null;
+        if (n % 5 === 0) progress(0.86 + 0.12*n/names.length);
+      }
+      var keys = await caches.keys();
+      for (var q=0; q<keys.length; q++) if (keys[q].indexOf(CACHE_PREFIX) === 0 && keys[q] !== cacheName) await caches.delete(keys[q]);
+      await cache.put(base + '__aden_ready__', new Response(meta.version));
+    }
+    progress(0.99, '시작 중…');
+    var reg = await navigator.serviceWorker.register('./sw.js', { scope: './' });
+    await navigator.serviceWorker.ready;
+    if (!navigator.serviceWorker.controller) {
+      await new Promise(function(res){ navigator.serviceWorker.addEventListener('controllerchange', res, { once: true }); setTimeout(res, 4000); });
+    }
+    progress(1);
+    var flag = '__aden_reloaded__' + meta.version;
+    if (sessionStorage.getItem(flag)) { throw new Error('서비스 워커가 활성화되지 않았습니다. 다시 시도해 주세요.'); }
+    sessionStorage.setItem(flag, '1');
+    location.reload();
+  }
+  main().catch(fail);
+})();
+</script>
+</body>
+</html>
